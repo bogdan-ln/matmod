@@ -1,0 +1,48 @@
+{
+  "N": 512,
+  "observation_N": 1024,
+  "padding_factor": 2,
+  "dx_m": 1.9531249999999584e-05,
+  "wavelength_m": 8.1e-07,
+  "w0_m": 0.0005,
+  "L0_m": 0.05,
+  "z_m": 0.5,
+  "receiver_radius_m": 0.0005,
+  "master_seed": 42,
+  "subharmonics": 3,
+  "realizations_per_r0": 200,
+  "counts": [
+    100,
+    200
+  ],
+  "r0_values_m": [
+    0.005,
+    0.002,
+    0.001,
+    0.0005,
+    0.00025
+  ],
+  "reference_center_m": [
+    -2.9069630141175865e-20,
+    -2.6961896103443704e-20
+  ],
+  "eta_reference": 0.7943455536921794,
+  "max_screen_intensity_error": 4.440892098500626e-16,
+  "max_relative_power_error": 8.881784197001252e-16,
+  "max_edge_power_fraction": 0.0022862413483079004,
+  "edge_threshold_m": 0.00799999999999983,
+  "mean_map_dtype": "float32; расчёты и накопление float64",
+  "structure_validation": {
+    "screens": 200,
+    "rho_min_m": 7.812499999999833e-05,
+    "rho_max_m": 0.00093749999999998,
+    "max_quadrature_relative_error": 0.025783324226136606,
+    "max_sample_relative_error": 0.04707155250169148,
+    "max_sample_error_in_se": 1.3353876957464683
+  },
+  "padding_validation": {
+    "cases": 3,
+    "max_center_change_2_to_4_m": 6.876536613106388e-07,
+    "max_eta_change_2_to_4": 6.739484365025916e-08
+  }
+}

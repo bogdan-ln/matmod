@@ -8,3 +8,6 @@ results/figures/*
 !results/figures/*.png
 results/data/*
 !results/data/.gitkeep
+!results/data/06_*.csv
+!results/data/06_*.json
+!results/data/06_*.npz
