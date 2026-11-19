@@ -11,3 +11,5 @@ results/data/*
 !results/data/06_*.csv
 !results/data/06_*.json
 !results/data/06_*.npz
+!results/data/09_correlations.csv
+!results/data/09_coincidences.npz
