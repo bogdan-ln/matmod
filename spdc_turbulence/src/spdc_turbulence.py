@@ -77,42 +77,62 @@ def save_figures(directory, x_mm, ratios, maps, sample, count):
     plt.close(fig)
 
 
+class BiphotonSetup:
+    """Источник BBO, общий экран и оптический тракт эксперимента 9."""
+
+    def __init__(self, n=512):
+        if not isinstance(n, (int, np.integer)) or n < 2 or n % 2:
+            raise ValueError("Для фокальной FFT-сетки нужен положительный чётный размер.")
+        self.wavelength = 810e-9
+        self.to_lens, self.focal = 10e-3, 50e-3
+        pump = self.wavelength / 2
+        wp, length, to_screen = 0.5e-3, 5e-3, 15e-3
+        # При N dx² = λ f фокальная плоскость и плоскость линзы имеют один шаг.
+        self.dx = np.sqrt(self.wavelength * self.focal / n)
+        self.x = (np.arange(n) - n // 2) * self.dx
+        self.q = np.fft.fftshift(2 * np.pi * np.fft.fftfreq(n, self.dx))
+        qs, qi = np.meshgrid(self.q, self.q)
+        theta = phase_matching_angle(pump)
+        kp = 2 * np.pi * n_effective(pump, theta) / pump
+        k = 2 * np.pi * n_ordinary(self.wavelength) / self.wavelength
+        self.psi_q = biphoton_amplitude_bbo(qs, qi, wp, length, kp, k, k)
+        source = position_amplitude(self.psi_q)
+        self.at_screen = propagate_biphoton(source, self.dx, self.wavelength, to_screen)
+        marginal = (abs(self.at_screen)**2).sum(axis=0)
+        centered = self.x - np.average(self.x, weights=marginal)
+        self.w = 2 * np.sqrt(np.average(centered**2, weights=marginal))
+        self.ratios = np.array([0., 0.25, 0.5, 1., 2.])
+        incident = propagate_biphoton(source, self.dx, self.wavelength, to_screen + self.to_lens)
+        self.reference = self.from_lens(incident)
+
+    def from_lens(self, incident):
+        after_lens = apply_common_lens(incident, self.x, self.wavelength, self.focal)
+        return propagate_biphoton(after_lens, self.dx, self.wavelength, self.focal)
+
+    def detect(self, modulated):
+        incident = propagate_biphoton(modulated, self.dx, self.wavelength, self.to_lens)
+        return self.from_lens(incident)
+
+    def screen_profile(self, rng):
+        n = self.x.size
+        return phase_screen(n, self.dx, self.w, 50e-3, seed=rng, subharmonics=3)[n // 2]
+
+    def modulate(self, phase, ratio):
+        return apply_common_screen(self.at_screen, phase * ratio**(5 / 6))
+
+
 def run(max_screens, seed, results_dir):
-    wavelength = 810e-9
-    pump = wavelength / 2
-    wp, length, outer_scale = 0.5e-3, 5e-3, 50e-3
-    to_screen, to_lens, focal = 15e-3, 10e-3, 50e-3
-    n = 512
-    # При N dx² = λ f фокальная плоскость и плоскость линзы имеют один шаг.
-    dx = np.sqrt(wavelength * focal / n)
-    x = (np.arange(n) - n // 2) * dx
-    q = np.fft.fftshift(2 * np.pi * np.fft.fftfreq(n, dx))
-    qs, qi = np.meshgrid(q, q)
-    theta = phase_matching_angle(pump)
-    kp = 2 * np.pi * n_effective(pump, theta) / pump
-    k = 2 * np.pi * n_ordinary(wavelength) / wavelength
-    psi_q = biphoton_amplitude_bbo(qs, qi, wp, length, kp, k, k)
-    source = position_amplitude(psi_q)
-    at_screen = propagate_biphoton(source, dx, wavelength, to_screen)
-    initial_k = schmidt_number(psi_q)
-    marginal = (abs(at_screen)**2).sum(axis=0)
-    w = 2 * np.sqrt(np.average((x - np.average(x, weights=marginal))**2, weights=marginal))
-
-    def from_lens(incident):
-        after_lens = apply_common_lens(incident, x, wavelength, focal)
-        return propagate_biphoton(after_lens, dx, wavelength, focal)
-
-    def detect(modulated):
-        return from_lens(propagate_biphoton(modulated, dx, wavelength, to_lens))
-
-    reference = from_lens(propagate_biphoton(source, dx, wavelength, to_screen + to_lens))
-    zero_screen = apply_common_screen(at_screen, np.zeros(n))
-    np.testing.assert_allclose(detect(zero_screen), reference, atol=1e-13, rtol=1e-12)
+    setup = BiphotonSetup()
+    x, w, ratios = setup.x, setup.w, setup.ratios
+    n = x.size
+    initial_k = schmidt_number(setup.psi_q)
+    reference = setup.reference
+    zero_screen = setup.modulate(np.zeros(n), 0.)
+    np.testing.assert_allclose(setup.detect(zero_screen), reference, atol=1e-13, rtol=1e-12)
     reference_map = abs(reference)**2
-    np.testing.assert_allclose(reference_map, abs(psi_q)**2, atol=1e-13, rtol=1e-10)
+    np.testing.assert_allclose(reference_map, abs(setup.psi_q)**2, atol=1e-13, rtol=1e-10)
     np.testing.assert_allclose(reference_map.sum(), 1., atol=1e-12, rtol=0)
 
-    ratios = np.array([0., 0.25, 0.5, 1., 2.])
     sums = np.zeros((len(ratios) - 1, n, n))
     rng = np.random.default_rng(seed)
     history = []
@@ -122,10 +142,10 @@ def run(max_screens, seed, results_dir):
     stable_comparisons = 0
     for count in range(1, max_screens + 1):
         # Сечение 2D-экрана сохраняет 1D-статистику исходной изотропной среды.
-        phase = phase_screen(n, dx, w, outer_scale, seed=rng, subharmonics=3)[n // 2]
+        phase = setup.screen_profile(rng)
         for idx, ratio in enumerate(ratios[1:]):
             # При общем случайном шуме φ пропорциональна r0^(-5/6).
-            modulated = apply_common_screen(at_screen, phase * ratio**(5 / 6))
+            modulated = setup.modulate(phase, ratio)
             # В заднем фокусе P равна угловому спектру интенсивности за экраном.
             # Свободный ход до линзы меняет лишь фазу этого спектра.
             spectrum = np.fft.fftshift(np.fft.fft2(modulated, norm="ortho"))
@@ -133,7 +153,7 @@ def run(max_screens, seed, results_dir):
             np.testing.assert_allclose(probability.sum(), 1., atol=1e-12, rtol=0)
             sums[idx] += probability
             if count == 1:
-                detected = detect(modulated)
+                detected = setup.detect(modulated)
                 np.testing.assert_allclose(probability, abs(detected)**2, atol=1e-13, rtol=1e-10)
                 if ratio == ratios[-1]:
                     sample = abs(detected)**2
