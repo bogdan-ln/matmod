@@ -86,7 +86,7 @@ class BiphotonSetup:
         self.wavelength = 810e-9
         self.to_lens, self.focal = 10e-3, 50e-3
         pump = self.wavelength / 2
-        wp, length, to_screen = 0.5e-3, 5e-3, 15e-3
+        self.waist, self.crystal_length, self.to_screen = 0.5e-3, 5e-3, 15e-3
         # При N dx² = λ f фокальная плоскость и плоскость линзы имеют один шаг.
         self.dx = np.sqrt(self.wavelength * self.focal / n)
         self.x = (np.arange(n) - n // 2) * self.dx
@@ -95,14 +95,15 @@ class BiphotonSetup:
         theta = phase_matching_angle(pump)
         kp = 2 * np.pi * n_effective(pump, theta) / pump
         k = 2 * np.pi * n_ordinary(self.wavelength) / self.wavelength
-        self.psi_q = biphoton_amplitude_bbo(qs, qi, wp, length, kp, k, k)
+        self.crystal_k = k
+        self.psi_q = biphoton_amplitude_bbo(qs, qi, self.waist, self.crystal_length, kp, k, k)
         source = position_amplitude(self.psi_q)
-        self.at_screen = propagate_biphoton(source, self.dx, self.wavelength, to_screen)
+        self.at_screen = propagate_biphoton(source, self.dx, self.wavelength, self.to_screen)
         marginal = (abs(self.at_screen)**2).sum(axis=0)
         centered = self.x - np.average(self.x, weights=marginal)
         self.w = 2 * np.sqrt(np.average(centered**2, weights=marginal))
         self.ratios = np.array([0., 0.25, 0.5, 1., 2.])
-        incident = propagate_biphoton(source, self.dx, self.wavelength, to_screen + self.to_lens)
+        incident = propagate_biphoton(source, self.dx, self.wavelength, self.to_screen + self.to_lens)
         self.reference = self.from_lens(incident)
 
     def from_lens(self, incident):
@@ -113,9 +114,11 @@ class BiphotonSetup:
         incident = propagate_biphoton(modulated, self.dx, self.wavelength, self.to_lens)
         return self.from_lens(incident)
 
+    def screen_map(self, rng):
+        return phase_screen(self.x.size, self.dx, self.w, 50e-3, seed=rng, subharmonics=3)
+
     def screen_profile(self, rng):
-        n = self.x.size
-        return phase_screen(n, self.dx, self.w, 50e-3, seed=rng, subharmonics=3)[n // 2]
+        return self.screen_map(rng)[self.x.size // 2]
 
     def modulate(self, phase, ratio):
         return apply_common_screen(self.at_screen, phase * ratio**(5 / 6))

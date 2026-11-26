@@ -15,3 +15,4 @@ results/data/*
 !results/data/09_coincidences.npz
 !results/data/10_correlations.csv
 !results/data/10_distributions.npz
+!results/data/11_*.csv
