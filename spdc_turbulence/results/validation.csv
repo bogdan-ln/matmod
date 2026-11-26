@@ -1,0 +1,7 @@
+check,relative_change,tolerance,passed
+half_to_full_ensemble,0.02881556654851214,0.1,True
+grid_eta_pair,0.019566571535490573,0.05,True
+grid_RF_ideal,0.024560901164634608,0.05,True
+grid_RF_fiber,0.007557563214851015,0.05,True
+grid_K,0.0014729742470415141,0.05,True
+grid_F_EPR,0.02607318632592115,0.05,True

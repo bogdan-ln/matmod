@@ -80,20 +80,29 @@ def save_figures(directory, x_mm, ratios, maps, sample, count):
 class BiphotonSetup:
     """Источник BBO, общий экран и оптический тракт эксперимента 9."""
 
-    def __init__(self, n=512):
+    def __init__(self, n=512, *, wavelength=810e-9, waist=0.5e-3, crystal_length=5e-3,
+                 to_screen=15e-3, to_lens=10e-3, focal=50e-3, theta=None):
         if not isinstance(n, (int, np.integer)) or n < 2 or n % 2:
             raise ValueError("Для фокальной FFT-сетки нужен положительный чётный размер.")
-        self.wavelength = 810e-9
-        self.to_lens, self.focal = 10e-3, 50e-3
+        lengths = (wavelength, waist, crystal_length, focal, to_screen, to_lens)
+        if not np.isfinite(lengths).all() or min(lengths[:4]) <= 0 or min(lengths[4:]) < 0:
+            raise ValueError("Недопустимые длины источника или оптического тракта.")
+        self.wavelength = wavelength
+        self.to_lens, self.focal = to_lens, focal
         pump = self.wavelength / 2
-        self.waist, self.crystal_length, self.to_screen = 0.5e-3, 5e-3, 15e-3
+        self.waist, self.crystal_length, self.to_screen = waist, crystal_length, to_screen
         # При N dx² = λ f фокальная плоскость и плоскость линзы имеют один шаг.
         self.dx = np.sqrt(self.wavelength * self.focal / n)
         self.x = (np.arange(n) - n // 2) * self.dx
         self.q = np.fft.fftshift(2 * np.pi * np.fft.fftfreq(n, self.dx))
         qs, qi = np.meshgrid(self.q, self.q)
-        theta = phase_matching_angle(pump)
+        if theta is None:
+            theta = phase_matching_angle(pump)
+        if not np.isfinite(theta) or not 0 <= theta <= np.pi/2:
+            raise ValueError("Внутренний угол BBO должен лежать между 0 и π/2.")
+        self.theta = theta
         kp = 2 * np.pi * n_effective(pump, theta) / pump
+        self.pump_k = kp
         k = 2 * np.pi * n_ordinary(self.wavelength) / self.wavelength
         self.crystal_k = k
         self.psi_q = biphoton_amplitude_bbo(qs, qi, self.waist, self.crystal_length, kp, k, k)

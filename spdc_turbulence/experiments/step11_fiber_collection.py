@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.ndimage import map_coordinates
 from scipy.sparse import coo_matrix
+from scipy.special import roots_laguerre, sici
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -69,11 +70,21 @@ def source_2d(setup):
     """Разреженная Ψ(q_B,q_A) на квадратных сетках; пиксели сплющены как (y,x).
 
     Q = q_A+q_B, d = (q_A-q_B)/2. Интеграл |Ψ|² в 4D до нормировки
-    равен (2π/wp²)(π² k/L). Его использование сохраняет вес углов вне окна.
+    при точном синхронизме равен (2π/wp²)(π² k/L). Норма учитывает углы вне окна.
     """
     q, wp, k, length = setup.q, setup.waist, setup.crystal_k, setup.crystal_length
     n, dq = len(q), q[1] - q[0]
+    kp = setup.pump_k
+    mismatch = kp - 2*k
+    q_coefficient = 1/(4*k) - 1/(2*kp)
     norm = np.sqrt(2 * np.pi**3 * k / (length * wp**2))
+    if abs(length*mismatch) > 1e-10:
+        # At fixed pump momentum integrate sinc² from the detuning to infinity.
+        # The remaining Gaussian radial integral has Laguerre weight exp(-t).
+        nodes, weights = roots_laguerre(48)
+        offset = length*mismatch/2 + length*q_coefficient*nodes/wp**2
+        tail = np.pi/2 - sici(2*offset)[0] + offset*np.sinc(offset/np.pi)**2
+        norm *= np.sqrt(weights @ tail / (np.pi/2))
     span = int(np.ceil(7 / (wp * dq)))
     axis = np.arange(n)
     rows, cols, values = [], [], []
@@ -83,7 +94,8 @@ def source_2d(setup):
             ax = axis[(n + offset_x - axis >= 0) & (n + offset_x - axis < n)]
             by, bx = n + offset_y - ay, n + offset_x - ax
             diff2 = (q[ay] - q[by])[:, None]**2 + (q[ax] - q[bx])**2
-            u = length * diff2 / (8*k)
+            sum_q2 = dq**2 * (offset_y**2 + offset_x**2)
+            u = length * (diff2/(4*k) + mismatch + q_coefficient*sum_q2)/2
             pump = np.exp(-.25 * (wp*dq)**2 * (offset_y**2 + offset_x**2))
             values.append((dq**2 / norm * pump * np.sinc(u/np.pi) * np.exp(1j*u)).ravel())
             rows.append((by[:, None]*n + bx).ravel())
@@ -101,9 +113,14 @@ def fft_fields(field, inverse=False):
 class CircularCollection:
     """Обратный перенос мод через идеальную вводную оптику в базис источника."""
 
-    def __init__(self, n, mag, radius, nas):
-        self.setup = s = BiphotonSetup(n)
-        self.x = mag * s.x
+    def __init__(self, n, mag, radius, nas, *, setup=None, beam_scale=1.):
+        self.setup = s = BiphotonSetup(n) if setup is None else setup
+        if len(s.x) != n or beam_scale <= 0 or not np.isfinite(beam_scale):
+            raise ValueError("Проверьте размер сетки и увеличение телескопа перед экраном.")
+        # Телескоп изображает исходную плоскость экрана с увеличением b.
+        # В её фурье-сопряжённой плоскости шаг координаты делится на b.
+        self.screen_x = beam_scale * s.x
+        self.x = mag * s.x / beam_scale
         self.source = source_2d(s)
         self.mass = float(np.vdot(self.source.data, self.source.data).real)
         if self.mass > 1.001:
@@ -112,7 +129,7 @@ class CircularCollection:
         q2 = s.q[:, None]**2 + s.q**2
         self.pre = np.exp(1j*s.to_screen*q2/(2*air_k))
         # Сопряжение фазы фокального FFT и свободного хода от экрана до линзы.
-        self.post = np.exp(-1j*(s.focal-s.to_lens)*q2/(2*air_k))
+        self.post = np.exp(-1j*(s.focal-s.to_lens)*q2/(2*air_k*beam_scale**2))
         self.modes = {na: guided_modes(StepIndexFiber(radius, na, s.wavelength), self.x)
                       for na in nas}
         self.incident = {na: self.to_screen(modes) for na, modes in self.modes.items()}
@@ -158,7 +175,9 @@ class CircularCollection:
 
 
 def sample_phase(model, full, profile):
-    indices = model.setup.x / full.dx + len(full.x)//2
+    indices = model.screen_x / full.dx + len(full.x)//2
+    if indices.min() < -1e-8 or indices.max() > len(full.x)-1+1e-8:
+        raise ValueError("Физический экран должен покрывать сетку после увеличения.")
     y, x = np.meshgrid(indices, indices, indexing="ij")
     return map_coordinates(profile, [y, x], order=3, mode="nearest")
 
