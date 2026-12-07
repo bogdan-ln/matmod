@@ -81,13 +81,16 @@ class BiphotonSetup:
     """Источник BBO, общий экран и оптический тракт эксперимента 9."""
 
     def __init__(self, n=512, *, wavelength=810e-9, waist=0.5e-3, crystal_length=5e-3,
-                 to_screen=15e-3, to_lens=10e-3, focal=50e-3, theta=None):
+                 to_screen=15e-3, to_lens=10e-3, focal=50e-3, theta=None,
+                 outer_scale_m=50e-3, subharmonics=3):
         if not isinstance(n, (int, np.integer)) or n < 2 or n % 2:
             raise ValueError("Для фокальной FFT-сетки нужен положительный чётный размер.")
         lengths = (wavelength, waist, crystal_length, focal, to_screen, to_lens)
         if not np.isfinite(lengths).all() or min(lengths[:4]) <= 0 or min(lengths[4:]) < 0:
             raise ValueError("Недопустимые длины источника или оптического тракта.")
         self.wavelength = wavelength
+        self.outer_scale_m = outer_scale_m
+        self.subharmonics = subharmonics
         self.to_lens, self.focal = to_lens, focal
         pump = self.wavelength / 2
         self.waist, self.crystal_length, self.to_screen = waist, crystal_length, to_screen
@@ -124,7 +127,8 @@ class BiphotonSetup:
         return self.from_lens(incident)
 
     def screen_map(self, rng):
-        return phase_screen(self.x.size, self.dx, self.w, 50e-3, seed=rng, subharmonics=3)
+        return phase_screen(self.x.size, self.dx, self.w, self.outer_scale_m,
+                            seed=rng, subharmonics=self.subharmonics)
 
     def screen_profile(self, rng):
         return self.screen_map(rng)[self.x.size // 2]
