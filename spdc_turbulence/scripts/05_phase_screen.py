@@ -1,5 +1,6 @@
-"""Экран фон Кармана и распространение пучка при трёх радиусах Фрида."""
+"""Фазовый экран и распространение пучка при трёх радиусах Фрида."""
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -37,6 +38,9 @@ def save_map(values, extent, title, path, limit_mm, cmap, vmin, vmax, label):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kolmogorov", action="store_true", help="Включить спектр Колмогорова")
+    args = parser.parse_args()
     N = config.NUM_POINTS_2D
     x = np.linspace(config.X_MIN, config.X_MAX, N, endpoint=False)
     dx = x[1] - x[0]
@@ -45,7 +49,9 @@ def main():
         (x[0] - dx / 2) * 1e3, (x[-1] + dx / 2) * 1e3,
         (x[0] - dx / 2) * 1e3, (x[-1] + dx / 2) * 1e3,
     )
-    L0 = 50e-3
+    L0 = None if args.kolmogorov else 50e-3
+    levels = 3 if args.kolmogorov else 0
+    model = "Колмогорова" if args.kolmogorov else "фон Кармана"
     z = 0.5
     seed = 42
     fried_radii = (5e-3, 1e-3, 0.25e-3)
@@ -55,13 +61,13 @@ def main():
     initial_power = initial_intensity.sum() * dx**2
     reference = intensity(propagate_2d(initial_field, dx, config.WAVELENGTH, z))
     print(f"Сетка: {N} × {N}; dx = {dx * 1e6:.4f} мкм; seed = {seed}")
-    print(f"Частотный шаг: {1 / (N * dx):.1f} цикл/м; 1/L0 = {1 / L0:.1f} цикл/м")
+    print(f"Спектр {model}, уровней субгармоник: {levels}, частотный шаг: {1 / (N * dx):.1f} цикл/м")
     print(f"Мощность без экрана / начальная: {reference.sum() * dx**2 / initial_power:.15f}")
 
     cases = []
     for r0 in fried_radii:
         # Один seed даёт одинаковую структуру и разную амплитуду фазы.
-        phase = phase_screen(N, dx, r0, L0, seed=seed)
+        phase = phase_screen(N, dx, r0, L0, seed=seed, subharmonics=levels)
         after_screen = apply_phase_screen(initial_field, phase)
         screen_error = np.max(np.abs(intensity(after_screen) - initial_intensity))
         propagated = propagate_2d(after_screen, dx, config.WAVELENGTH, z)
@@ -75,14 +81,15 @@ def main():
             f"ошибка мощности = {power_error:.2e}"
         )
 
-    figures_dir = PROJECT_ROOT / "results" / "figures"
+    results_dir = PROJECT_ROOT / "results"
+    figures_dir = (results_dir / "kolmogorov" if args.kolmogorov else results_dir) / "figures"
     figures_dir.mkdir(parents=True, exist_ok=True)
     baseline = cases[1]  # Основной эксперимент: r0 = 1 мм.
     intensity_max = max(reference.max(), *(case["intensity"].max() for case in cases))
     phase_limit = np.max(np.abs(baseline["phase"]))
     figures = [save_map(
         baseline["phase"], extent,
-        "Фазовый экран фон Кармана, r₀ = 1 мм; seed = 42",
+        f"Фазовый экран {model}, r₀ = 1 мм; seed = 42",
         figures_dir / "05_phase_screen.png", 5, "RdBu_r",
         -phase_limit, phase_limit, r"$\phi(x,y)$, рад",
     )]

@@ -14,6 +14,15 @@ from src.statistics import bootstrap_weights, fedorov_statistics, inference_mome
 
 
 class SweepTests(unittest.TestCase):
+    def test_kolmogorov_sweep_and_common_screen(self):
+        cfg = Settings(outer_scale_m=None)
+        setup = cfg.setup(64)
+        np.testing.assert_array_equal(cfg.screen(setup, 0), np.zeros((64, 64)))
+        screen = cfg.screen(setup, 1)
+        seed = np.random.SeedSequence([cfg.seed, 1])
+        np.testing.assert_array_equal(screen, setup.screen_map(seed))
+        self.assertFalse(np.allclose(screen, Settings().screen(setup, 1)))
+
     def test_ensemble_inference_variance_and_paired_bootstrap(self):
         x = np.arange(-3, 4, dtype=float)
         rng = np.random.default_rng(3)

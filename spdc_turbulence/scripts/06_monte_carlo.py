@@ -18,7 +18,8 @@ from src.gaussian_beam import gaussian_field_2d, intensity
 from src.metrics import beam_centroid, collected_power
 from src.propagation import propagate_2d
 from src.turbulence import (
-    apply_phase_screen, phase_screen, phase_structure_function,
+    apply_phase_screen, kolmogorov_structure_function, kolmogorov_tilt_variance,
+    phase_psd, phase_screen, phase_structure_function,
     von_karman_structure_function,
 )
 
@@ -114,17 +115,17 @@ def discrete_structure(N, dx, r0, L0, rho, levels):
     """Ожидание D_phi для дискретной квадратуры генератора, без выборочного шума."""
     df = 1 / (N * dx)
     fx, fy = np.meshgrid(np.fft.fftfreq(N, dx), np.fft.fftfreq(N, dx))
-    psd = 0.023 * r0**(-5 / 3) * (fx**2 + fy**2 + L0**-2)**(-11 / 6)
-    psd[0, 0] = 0
+    psd = phase_psd(fx**2 + fy**2, r0, L0)
     expected = np.array([2 * np.sum(psd * (1 - np.cos(2 * np.pi * fx * r))) * df**2 for r in rho])
     for level in range(1, levels + 1):
         spacing = df / 3**level
         fx, fy = np.meshgrid(np.arange(-1, 2) * spacing, np.arange(-1, 2) * spacing)
-        psd = 0.023 * r0**(-5 / 3) * (fx**2 + fy**2 + L0**-2)**(-11 / 6)
-        psd[1, 1] = 0
+        psd = phase_psd(fx**2 + fy**2, r0, L0)
         expected += np.array([
-            2 * np.sum(psd * (1 - np.cos(2 * np.pi * fx * r))) * spacing**2 for r in rho
+            4 * np.sum(psd * np.sin(np.pi * fx * r)**2) * spacing**2 for r in rho
         ])
+    if levels and L0 is None:
+        expected += kolmogorov_tilt_variance(df, r0, levels) * rho**2
     return expected
 
 
@@ -141,7 +142,12 @@ def validate_screens(N, dx, L0, levels, sequences, figures_dir, data_dir):
         estimates_sub.append(phase_structure_function(corrected, shifts))
         if index % 50 == 0:
             print(f"Структурная функция: {index}/{len(sequences)} экранов", flush=True)
-    theory = von_karman_structure_function(rho, r0, L0)
+    if L0 is None:
+        theory = kolmogorov_structure_function(rho, r0)
+        spectrum = "Колмогоров"
+    else:
+        theory = von_karman_structure_function(rho, r0, L0)
+        spectrum = f"Фон Карман, L₀ = {L0 * 1e3:g} мм"
     predicted = discrete_structure(N, dx, r0, L0, rho, levels)
     estimates_fft, estimates_sub = np.asarray(estimates_fft), np.asarray(estimates_sub)
     mean_fft, mean_sub = estimates_fft.mean(axis=0), estimates_sub.mean(axis=0)
@@ -155,7 +161,7 @@ def validate_screens(N, dx, L0, levels, sequences, figures_dir, data_dir):
     ]
     write_csv(data_dir / "06_structure_function.csv", rows)
     fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-    ax.loglog(rho * 1e3, theory, "k-", label="Фон Карман: непрерывная теория")
+    ax.loglog(rho * 1e3, theory, "k-", label="Непрерывная теория")
     for mean, se, label in (
         (mean_fft, se_fft, "Только FFT"), (mean_sub, se_sub, f"FFT + {levels} уровня субгармоник")
     ):
@@ -164,7 +170,7 @@ def validate_screens(N, dx, L0, levels, sequences, figures_dir, data_dir):
                         color=line.get_color(), alpha=0.15)
     ax.axvline(config.BEAM_WAIST * 1e3, color="grey", linestyle=":", label="Начальный радиус w₀")
     ax.set(xlabel="Расстояние ρ, мм", ylabel="Dφ(ρ), рад²",
-           title=f"Структурная функция: r₀ = 1 мм, L₀ = 50 мм, M = {len(sequences)}")
+           title=f"Структурная функция: {spectrum}, r₀ = 1 мм, M = {len(sequences)}")
     ax.grid(True, which="both", alpha=0.3)
     ax.legend()
     fig.savefig(figures_dir / "06_structure_function.png", dpi=180)
@@ -240,6 +246,7 @@ def plot_results(summary, maps, reference, x, counts, eta_reference, convergence
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kolmogorov", action="store_true", help="Включить спектр Колмогорова")
     parser.add_argument("--realizations", type=int, default=100)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--subharmonics", type=int, default=3)
@@ -256,10 +263,14 @@ def main():
     x = (np.arange(observation_N) - observation_N // 2) * dx
     X, Y = np.meshgrid(x, x)
     r0_values = (5e-3, 2e-3, 1e-3, 0.5e-3, 0.25e-3)
-    L0, z, receiver_radius = 50e-3, 0.5, 0.5e-3
+    L0 = None if args.kolmogorov else 50e-3
+    z, receiver_radius = 0.5, 0.5e-3
     counts = sorted({M for M in (100, 200, args.realizations) if M <= args.realizations})
-    data_dir = PROJECT_ROOT / "results" / "data"
-    figures_dir = PROJECT_ROOT / "results" / "figures"
+    results_dir = PROJECT_ROOT / "results"
+    if args.kolmogorov:
+        results_dir = results_dir / "kolmogorov"
+    data_dir = results_dir / "data"
+    figures_dir = results_dir / "figures"
     data_dir.mkdir(parents=True, exist_ok=True)
     figures_dir.mkdir(parents=True, exist_ok=True)
     groups = np.random.SeedSequence(args.seed).spawn(len(r0_values) + 1)
@@ -325,6 +336,7 @@ def main():
         reference_intensity=reference.astype(np.float32),
     )
     metadata = {
+        "spectrum": "kolmogorov" if args.kolmogorov else "von_karman",
         "N": N, "observation_N": observation_N, "padding_factor": args.padding_factor,
         "dx_m": float(dx), "wavelength_m": config.WAVELENGTH,
         "w0_m": config.BEAM_WAIST, "L0_m": L0, "z_m": z,

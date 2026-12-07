@@ -28,7 +28,9 @@ from src.statistics import (
     mean_interval,
     scan_widths,
 )
-from src.turbulence import phase_screen, phase_structure_function, von_karman_structure_function
+from src.turbulence import (
+    kolmogorov_structure_function, phase_screen, phase_structure_function, von_karman_structure_function,
+)
 
 
 @dataclass
@@ -46,7 +48,7 @@ class Settings:
     na: float = 0.025
     scan_limit_m: float = 200e-6
     scan_points: int = 21
-    outer_scale_m: float = 0.05
+    outer_scale_m: float | None = 0.05  # None включает спектр Колмогорова.
     subharmonics: int = 3
     fiber_grid: int = 128
     photon_grid: int = 512
@@ -77,13 +79,16 @@ class Settings:
             min(
                 self.relay_f1_m,
                 self.relay_f2_m,
-                self.outer_scale_m,
                 self.sampling_tolerance,
                 self.grid_tolerance,
             )
             <= 0
         ):
             raise ValueError("Проверьте геометрию и допуски.")
+        if self.outer_scale_m is not None and (
+            not np.isfinite(self.outer_scale_m) or self.outer_scale_m <= 0
+        ):
+            raise ValueError("Внешний масштаб должен быть положительным и конечным либо null.")
         if self.r0_m is not None and any(
             r is not None and (not np.isfinite(r) or r <= 0) for r in self.r0_m
         ):
@@ -99,6 +104,7 @@ class Settings:
             to_lens=self.screen_to_lens_m,
             focal=self.focal_m,
             theta=None if self.theta_deg is None else np.radians(self.theta_deg),
+            outer_scale_m=self.outer_scale_m, subharmonics=self.subharmonics,
         )
 
     def collection(self, *, n=None, scale=1.0, radius=None, nas=None):
@@ -128,14 +134,15 @@ class Settings:
             raise ValueError("Силы должны начинаться с контроля 0 и возрастать.")
         return ratios
 
-    def screen(self, full, index):
+    def screen(self, full, index, size=None):
+        size = len(full.x) if size is None else size
         if index == 0:
-            return np.zeros((len(full.x), len(full.x)))
+            return np.zeros((size, size))
         # Each index has its own independent stream. Matching indices across
         # strengths and geometries provide common random numbers for comparisons.
         seed = np.random.SeedSequence([self.seed, index])
         return phase_screen(
-            len(full.x), full.dx, full.w, self.outer_scale_m, seed, subharmonics=self.subharmonics
+            size, full.dx, full.w, self.outer_scale_m, seed, subharmonics=self.subharmonics
         )
 
 
@@ -381,14 +388,16 @@ def analyze(directory):
             for rho, ds in zip(data["rho_m"], data["structure"].T):
                 measured, err, _, _ = mean_interval(ds)
                 r0 = full.w / gamma if gamma else np.inf
-                vk = float(von_karman_structure_function(rho, r0, cfg.outer_scale_m)) if gamma else 0.0
+                vk = None
+                if cfg.outer_scale_m is not None:
+                    vk = float(von_karman_structure_function(rho, r0, cfg.outer_scale_m)) if gamma else 0.0
                 structure.append(
                     dict(
                         gamma=gamma,
                         separation_m=rho,
                         D_measured=measured,
                         se=err,
-                        D_Kolmogorov=6.88 * (rho / r0) ** (5 / 3),
+                        D_Kolmogorov=float(kolmogorov_structure_function(rho, r0)) if gamma else 0.0,
                         D_von_Karman=vk,
                     )
                 )
@@ -422,18 +431,7 @@ def verify_grid(cfg, directory):
     rows = []
     paired_moments = {len(s.x): [] for s in (full, fine)}
     for screen, gamma in [(0, 0.0), (1, ratios[-1]), (2, ratios[-1]), (3, ratios[-1])]:
-        raw = (
-            phase_screen(
-                cover,
-                full.dx,
-                full.w,
-                cfg.outer_scale_m,
-                np.random.SeedSequence([cfg.seed, screen]),
-                subharmonics=cfg.subharmonics,
-            )
-            if screen
-            else np.zeros((cover, cover))
-        )
+        raw = cfg.screen(full, screen, size=cover)
         for setup in (full, fine):
             idx = setup.x / full.dx + cover // 2
             line = map_coordinates(raw[cover // 2], [idx], order=3, mode="nearest")
@@ -698,28 +696,39 @@ def render(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, help="JSON с параметрами или сохранённый config.json")
-    parser.add_argument("--results-dir", type=Path, default=ROOT / "results")
+    parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--screens", type=int, help="Заменить число экранов в конфигурации")
+    parser.add_argument("--kolmogorov", action="store_true", help="Использовать экран без внешнего масштаба")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--analyze-only", action="store_true", help="Статистика и графики из сохранённых выборок"
     )
     mode.add_argument("--plot-only", action="store_true", help="Графики из готовых результатов")
     args = parser.parse_args()
+    results_dir = args.results_dir or ROOT / "results"
     if not (args.analyze_only or args.plot_only):
         from dataclasses import replace
 
         cfg = load_settings(args.config)
+        if args.kolmogorov:
+            cfg = replace(cfg, outer_scale_m=None)
         if args.screens is not None:
             cfg = replace(cfg, screens=args.screens)
-        acquire(cfg, args.results_dir)
-        verify_grid(cfg, args.results_dir)
+        if args.results_dir is None and cfg.outer_scale_m is None:
+            results_dir = results_dir / "kolmogorov"
+        acquire(cfg, results_dir)
+        verify_grid(cfg, results_dir)
+    elif args.kolmogorov:
+        if args.results_dir is None:
+            results_dir = results_dir / "kolmogorov"
+        if load_settings(results_dir / "config.json").outer_scale_m is not None:
+            parser.error("Сохранённые результаты относятся к спектру фон Кармана.")
     if not args.plot_only:
-        analyze(args.results_dir)
+        analyze(results_dir)
         if not args.analyze_only:
-            refine_epr(cfg, args.results_dir)
-        validate(args.results_dir)
-    render(args.results_dir)
+            refine_epr(cfg, results_dir)
+        validate(results_dir)
+    render(results_dir)
 
 
 if __name__ == "__main__":

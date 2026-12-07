@@ -1,13 +1,42 @@
-"""Проверки низких частот и структурной функции с конечным внешним масштабом."""
+"""Проверки низких частот и структурных функций фазовых экранов."""
 
 import unittest
 
 import numpy as np
 
-from src.turbulence import phase_screen, phase_structure_function, von_karman_structure_function
+from src.turbulence import (
+    kolmogorov_structure_function, phase_psd, phase_screen,
+    phase_structure_function, von_karman_structure_function,
+)
 
 
 class StructureFunctionTests(unittest.TestCase):
+    def test_kolmogorov_psd_and_piston_on_fft_grid(self):
+        n, dx, r0 = 65, 1e-4, 1e-3
+        frequencies = np.array([0., 10., 20., 100.])
+        with np.errstate(divide="raise", invalid="raise"):
+            density = phase_psd(frequencies**2, r0, None)
+            screen = phase_screen(n, dx, r0, None, seed=7)
+        self.assertEqual(density[0], 0.)
+        np.testing.assert_allclose(density[1:], 0.023 * r0**(-5/3) * frequencies[1:]**(-11/3))
+        # При одном seed и без субгармоник сравниваем с пределом большого L0.
+        np.testing.assert_allclose(screen, phase_screen(n, dx, r0, 1e6, seed=7), atol=1e-12)
+        self.assertAlmostEqual(screen.mean(), 0., places=12)
+
+    def test_kolmogorov_increments_follow_five_thirds_law(self):
+        n, dx, r0 = 96, 1e-4, 1e-3
+        shifts = np.array([3, 5, 9])
+        estimates = []
+        for seed in range(128):
+            screen = phase_screen(n, dx, r0, None, seed=seed, subharmonics=3)
+            estimates.append(phase_structure_function(screen, shifts))
+        reference = 6.88 * (shifts * dx / r0)**(5 / 3)
+        np.testing.assert_allclose(kolmogorov_structure_function(shifts * dx, r0), reference)
+        np.testing.assert_allclose(np.mean(estimates, axis=0), reference, rtol=0.10)
+        scaled = phase_screen(n, dx, 2 * r0, None, seed=seed, subharmonics=3)
+        np.testing.assert_allclose(scaled, screen * 2**(-5 / 6), atol=1e-12)
+        self.assertAlmostEqual(scaled.mean(), 0., places=12)
+
     def test_linear_phase_has_expected_structure_without_boundary_wrap(self):
         X, Y = np.meshgrid(np.arange(32), np.arange(32))
         phase = 2 * X + 3 * Y
